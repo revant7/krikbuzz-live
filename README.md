@@ -4,6 +4,7 @@ A mobile-first, real-time cricket match centre with persistent score events, pre
 
 ## Architecture
 
+- See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system and data-model diagrams, realtime flow, and design trade-offs.
 - `backend/`: FastAPI API and WebSocket service; SQLAlchemy persists users, matches, balls, predictions, and chat in PostgreSQL. The local development compose stack uses PostgreSQL and Redis.
 - `frontend/`: React, Vite, TypeScript, and Tailwind client. The browser connects to the API over HTTP and the match feed over WebSocket.
 - The backend defaults to one Uvicorn worker because its in-process hub and demo simulator are shared only inside that process. Configure `REDIS_URL` to enable Redis Pub/Sub fan-out when running multiple instances.
