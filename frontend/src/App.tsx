@@ -534,7 +534,7 @@ export default function App() {
 
   const stopVoice = () => recognitionRef.current?.stop()
   const currentBalls = selectedInningsBalls.slice().reverse()
-  const liveBalls = activeInningsBalls.slice().reverse()
+  const liveBalls = balls.slice().reverse()
   const recentBalls = balls.slice(-6).reverse()
   const isLive = /live|in.?progress|playing|started|ongoing/i.test(matchState) || Boolean(match && !matchState)
 
