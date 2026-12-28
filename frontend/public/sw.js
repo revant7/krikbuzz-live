@@ -24,8 +24,14 @@ self.addEventListener('fetch', event => {
   if (url.pathname === '/config.js') {
     event.respondWith(
       fetch(request, { cache: 'no-store' }).then(response => {
-        if (response.ok) caches.open(SHELL_CACHE).then(cache => cache.put(request, response.clone()))
-        return response
+        if (!response.ok) return response
+        const copy = response.clone()
+        return caches.open(SHELL_CACHE)
+          .then(cache => cache.put(request, copy))
+          .catch(error => {
+            console.warn('Unable to cache runtime configuration', error)
+          })
+          .then(() => response)
       }).catch(async () => (await caches.match(request)) || Response.error()),
     )
     return
@@ -41,11 +47,6 @@ self.addEventListener('fetch', event => {
         return response
       }).catch(async () => (await caches.match(request)) || Response.error()),
     )
-    return
-  }
-
-  if (url.pathname === '/config.js') {
-    event.respondWith(fetch(request))
     return
   }
 
