@@ -383,6 +383,15 @@ def test_demo_simulator_runs_on_its_default_interval(monkeypatch):
         assert balls[0]["seq"] == 1
 
 
+def test_demo_simulator_can_be_disabled_by_environment(monkeypatch):
+    monkeypatch.setenv("DEMO_SIMULATOR_ENABLED", "false")
+    app = create_app("sqlite+aiosqlite:///:memory:")
+    with TestClient(app) as test_client:
+        time.sleep(2.2)
+        balls = test_client.get("/api/matches/demo/balls").json()["balls"]
+        assert balls == []
+
+
 def test_commentary_is_broadcast_before_slow_llm_completion(client, monkeypatch):
     async def slow_provider(system, user, max_tokens):
         import asyncio

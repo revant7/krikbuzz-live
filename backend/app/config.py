@@ -28,6 +28,25 @@ class Settings:
         return os.getenv("LLM_MODEL", "").strip() or None
 
     @property
+    def demo_simulator_enabled(self) -> bool:
+        return os.getenv("DEMO_SIMULATOR_ENABLED", "true").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+
+    @property
+    def llm_requests_per_minute(self) -> int:
+        try:
+            limit = int(os.getenv("LLM_MAX_REQUESTS_PER_MINUTE", "12"))
+        except ValueError as exc:
+            raise ValueError("LLM_MAX_REQUESTS_PER_MINUTE must be an integer") from exc
+        if limit < 1:
+            raise ValueError("LLM_MAX_REQUESTS_PER_MINUTE must be greater than zero")
+        return limit
+
+    @property
     def cors_origins(self) -> list[str]:
         origins = os.getenv(
             "CORS_ORIGINS",

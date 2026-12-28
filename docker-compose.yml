@@ -23,12 +23,14 @@ services:
     build:
       context: ./backend
     environment:
-      DATABASE_URL: postgresql+asyncpg://krikbuzz:${POSTGRES_PASSWORD:-krikbuzz-dev-only}@db:5432/krikbuzz
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://krikbuzz:${POSTGRES_PASSWORD:-krikbuzz-dev-only}@db:5432/krikbuzz}
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-change-this-development-secret}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-AdminPass123!}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      DEMO_SIMULATOR_ENABLED: ${DEMO_SIMULATOR_ENABLED:-true}
+      LLM_MAX_REQUESTS_PER_MINUTE: ${LLM_MAX_REQUESTS_PER_MINUTE:-12}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}

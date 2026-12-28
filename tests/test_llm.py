@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections import deque
 
 import httpx
 
@@ -56,6 +57,22 @@ def test_llm_rate_limit_falls_back_without_propagating_provider_error(monkeypatc
     assert asyncio.run(llm.complete("system", "user")) is None
     assert asyncio.run(llm.moderate_text("Nice game")) is True
     assert asyncio.run(llm.moderate_text("kill yourself")) is False
+
+
+def test_local_request_cap_uses_fallback_without_calling_provider(monkeypatch):
+    set_llm_environment(monkeypatch)
+    monkeypatch.setenv("LLM_MAX_REQUESTS_PER_MINUTE", "1")
+    monkeypatch.setattr(llm, "_request_timestamps", deque())
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    install_transport(monkeypatch, handler)
+    assert asyncio.run(llm.complete("system", "first")) == "OK"
+    assert asyncio.run(llm.complete("system", "second")) is None
+    assert len(requests) == 1
 
 
 def test_deterministic_moderation_is_used_without_provider(monkeypatch):

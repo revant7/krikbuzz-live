@@ -1,11 +1,28 @@
 import json
 import logging
 import re
+import threading
+import time
+from collections import deque
 import httpx
 
 from .config import settings
 
 logger = logging.getLogger(__name__)
+_request_timestamps: deque[float] = deque()
+_request_timestamps_lock = threading.Lock()
+
+
+def _reserve_provider_request() -> bool:
+    now = time.monotonic()
+    cutoff = now - 60
+    with _request_timestamps_lock:
+        while _request_timestamps and _request_timestamps[0] <= cutoff:
+            _request_timestamps.popleft()
+        if len(_request_timestamps) >= settings.llm_requests_per_minute:
+            return False
+        _request_timestamps.append(now)
+        return True
 
 
 def configured() -> bool:
@@ -17,6 +34,12 @@ async def complete(system_prompt: str, user_prompt: str, max_tokens: int = 180) 
     base_url = settings.llm_base_url
     model = settings.llm_model
     if not api_key or not base_url or not model:
+        return None
+    if not _reserve_provider_request():
+        logger.info(
+            "Skipping LLM request because the local limit of %s requests per minute was reached",
+            settings.llm_requests_per_minute,
+        )
         return None
 
     url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"

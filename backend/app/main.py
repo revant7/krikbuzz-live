@@ -141,7 +141,9 @@ def create_app(
     database_url: str | None = None, simulator_enabled: bool | None = None
 ) -> FastAPI:
     engine, maker = create_engine_and_sessionmaker(database_url or settings.database_url)
-    use_simulator = True if simulator_enabled is None else simulator_enabled
+    use_simulator = (
+        settings.demo_simulator_enabled if simulator_enabled is None else simulator_enabled
+    )
     hub = LocalHub()
 
     @asynccontextmanager
