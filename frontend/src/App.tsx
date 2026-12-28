@@ -69,8 +69,9 @@ export default function App() {
   })
   const [selectedId, setSelectedId] = useState<string | number | null>(() => matches[0]?.id ?? null)
   const [balls, setBalls] = useState<Ball[]>([])
+  const [ballSyncVersion, setBallSyncVersion] = useState(0)
   const [tab, setTab] = useState<Tab>('live')
-  const [innings, setInnings] = useState(1)
+  const [scorecardInnings, setScorecardInnings] = useState(1)
   const [loadingMatches, setLoadingMatches] = useState(!matches.length)
   const [loadingBalls, setLoadingBalls] = useState(false)
   const [ballsError, setBallsError] = useState('')
@@ -107,13 +108,25 @@ export default function App() {
   const latestSequence = useMemo(() => balls.reduce((highest, ball) => Math.max(highest, ball.seq), 0), [balls])
   const overText = match ? matchText(match, 'overs', 'over', 'current_over') : ''
   const matchState = match ? matchText(match, 'status', 'state', 'match_status') : ''
-  const inningsBalls = balls.filter(ball => (ball.innings ?? 1) === innings)
-  const lastInningsBall = inningsBalls[inningsBalls.length - 1]
+  const reportedInnings = Number(match?.innings ?? match?.current_innings ?? 1)
+  const latestBallInnings = Number(balls[balls.length - 1]?.innings ?? 1)
+  const activeInnings = Math.max(
+    Number.isFinite(reportedInnings) ? reportedInnings : 1,
+    Number.isFinite(latestBallInnings) ? latestBallInnings : 1,
+  )
+  const activeInningsBalls = balls.filter(ball => (ball.innings ?? 1) === activeInnings)
+  const selectedInningsBalls = balls.filter(ball => (ball.innings ?? 1) === scorecardInnings)
+  const lastInningsBall = activeInningsBalls[activeInningsBalls.length - 1]
+  const inningsRecords = Array.isArray(match?.innings_scores)
+    ? match.innings_scores as Array<Record<string, unknown>>
+    : []
   const inningsStats = Array.isArray(match?.innings_scores)
     ? match.innings_scores.find(value =>
-      value && typeof value === 'object' && Number((value as Record<string, unknown>).innings) === innings,
+      value && typeof value === 'object' && Number((value as Record<string, unknown>).innings) === activeInnings,
     ) as Record<string, unknown> | undefined
     : undefined
+  const firstInningsRecord = inningsRecords.find(value => Number(value.innings) === 1)
+  const secondInningsRecord = inningsRecords.find(value => Number(value.innings) === 2)
   const recordedLegalBalls = Number(inningsStats?.legal_balls ?? 0)
   const predictionOver = lastInningsBall
     ? Number(lastInningsBall.over ?? 1) + 1
@@ -145,20 +158,55 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
-    getMatches().then(data => {
-      if (cancelled) return
-      setMatches(data)
-      localStorage.setItem(CACHE_KEY, JSON.stringify(data))
-      setSelectedId(current => current !== null && data.some(item => String(item.id) === String(current)) ? current : data[0]?.id ?? null)
-      setLoadingMatches(false)
-    }).catch(error => {
-      if (!cancelled) {
+    let lastError = ''
+    const refreshMatches = () => {
+      getMatches().then(data => {
+        if (cancelled) return
+        setMatches(data)
+        localStorage.setItem(CACHE_KEY, JSON.stringify(data))
+        setSelectedId(current => current !== null && data.some(item => String(item.id) === String(current)) ? current : data[0]?.id ?? null)
+        const staleCacheIds = data.filter(item => {
+          const serverSequence = Number(item.last_seq)
+          if (!Number.isFinite(serverSequence)) return false
+          try {
+            const saved = localStorage.getItem(cacheKey(item.id))
+            const cachedBalls = saved ? JSON.parse(saved) as Ball[] : []
+            const cachedSequence = cachedBalls.reduce((max, ball) => Math.max(max, ball.seq), 0)
+            return cachedSequence > serverSequence
+          } catch {
+            return false
+          }
+        }).map(item => String(item.id))
+        staleCacheIds.forEach(id => {
+          const staleMatch = data.find(item => String(item.id) === id)
+          if (staleMatch) localStorage.removeItem(cacheKey(staleMatch.id))
+        })
+        const activeMatchId = selectedId !== null && data.some(item => String(item.id) === String(selectedId))
+          ? String(selectedId)
+          : String(data[0]?.id ?? '')
+        if (staleCacheIds.includes(activeMatchId)) {
+          ballsRef.current = []
+          setBalls([])
+          setBallSyncVersion(version => version + 1)
+        }
         setLoadingMatches(false)
-        notify('error', errorText(error))
-      }
-    })
-    return () => { cancelled = true }
-  }, [notify])
+        lastError = ''
+      }).catch(error => {
+        if (!cancelled) {
+          setLoadingMatches(false)
+          const message = errorText(error)
+          if (message !== lastError) notify('error', message)
+          lastError = message
+        }
+      })
+    }
+    refreshMatches()
+    const refreshTimer = window.setInterval(refreshMatches, 10000)
+    return () => {
+      cancelled = true
+      window.clearInterval(refreshTimer)
+    }
+  }, [notify, selectedId])
 
   useEffect(() => {
     if (!match) {
@@ -182,6 +230,11 @@ export default function App() {
     let retryTimer: number | null = null
     let pollTimer: number | null = null
     let currentSocket: WebSocket | null = null
+    const cachedSequence = ballsRef.current.reduce((max, ball) => Math.max(max, ball.seq), 0)
+    const serverSequence = Number(match.last_seq)
+    const initialSince = cachedSequence > 0
+      ? cachedSequence
+      : Number.isFinite(serverSequence) ? Math.max(0, serverSequence - 120) : 0
 
     const applyIncoming = (rawBalls: Ball[]) => {
       if (!rawBalls.length) return
@@ -196,7 +249,8 @@ export default function App() {
     }
 
     const refreshBalls = () => {
-      getBalls(match.id, ballsRef.current.reduce((max, ball) => Math.max(max, ball.seq), 0))
+      const since = Math.max(initialSince, ballsRef.current.reduce((max, ball) => Math.max(max, ball.seq), 0))
+      getBalls(match.id, since)
         .then(data => {
           if (!cancelled) {
             applyIncoming(data)
@@ -209,7 +263,7 @@ export default function App() {
 
     const connect = () => {
       if (cancelled) return
-      const since = ballsRef.current.reduce((max, ball) => Math.max(max, ball.seq), 0)
+      const since = Math.max(initialSince, ballsRef.current.reduce((max, ball) => Math.max(max, ball.seq), 0))
       const socket = new WebSocket(`${WS_BASE}/ws?matchId=${encodeURIComponent(String(match.id))}&since=${since}`)
       currentSocket = socket
       socketRef.current = socket
@@ -288,7 +342,7 @@ export default function App() {
       if (socketRef.current === currentSocket) socketRef.current = null
       setConnected(false)
     }
-  }, [appendChat, match?.id, userName])
+  }, [appendChat, ballSyncVersion, match?.id, userName])
 
   useEffect(() => {
     if (!match) {
@@ -375,7 +429,7 @@ export default function App() {
     try {
       const response = await request<Record<string, unknown>>(`/api/matches/${encodeURIComponent(String(match.id))}/predictions`, {
         method: 'POST',
-        body: JSON.stringify({ innings, over: predictionOver, bucket: predictionBucket }),
+        body: JSON.stringify({ innings: activeInnings, over: predictionOver, bucket: predictionBucket }),
       })
       setPredictionMessage(String(response.message ?? response.detail ?? 'Prediction locked in. Good luck!'))
     } catch (error) {
@@ -479,7 +533,8 @@ export default function App() {
   }
 
   const stopVoice = () => recognitionRef.current?.stop()
-  const currentBalls = inningsBalls.slice().reverse()
+  const currentBalls = selectedInningsBalls.slice().reverse()
+  const liveBalls = activeInningsBalls.slice().reverse()
   const recentBalls = balls.slice(-6).reverse()
   const isLive = /live|in.?progress|playing|started|ongoing/i.test(matchState) || Boolean(match && !matchState)
 
@@ -536,7 +591,7 @@ export default function App() {
                   <div className="team-badge badge-amber">{shortName(teamOne)}</div>
                   <div className="team-name">{teamOne}</div>
                   <div className="team-score">{scoreText(match, balls, 1)}</div>
-                  <div className="team-overs">{innings === 1 ? (overText ? `${overText} overs` : '1st innings') : '1st innings'}</div>
+                  <div className="team-overs">{firstInningsRecord ? `${firstInningsRecord.overs} overs` : activeInnings === 1 && overText ? `${overText} overs` : '1st innings'}</div>
                 </div>
                 <div className="score-vs">
                   <span>VS</span><i />
@@ -545,11 +600,11 @@ export default function App() {
                   <div className="team-badge badge-blue">{shortName(teamTwo)}</div>
                   <div className="team-name">{teamTwo}</div>
                   <div className="team-score">{scoreText(match, balls, 2)}</div>
-                  <div className="team-overs">{innings === 2 ? (overText ? `${overText} overs` : '2nd innings') : 'Yet to bat'}</div>
+                  <div className="team-overs">{secondInningsRecord ? `${secondInningsRecord.overs} overs` : activeInnings === 2 && overText ? `${overText} overs` : activeInnings > 2 ? '2nd innings' : 'Yet to bat'}</div>
                 </div>
               </div>
               <div className="hero-footer">
-                <div className="match-note"><span className="note-star">✦</span>{matchText(match, 'result', 'description') || (isLive ? `${teamOne} batting · ${overText ? `Over ${overText}` : 'play in progress'}` : 'Follow all the action, ball by ball.')}</div>
+                <div className="match-note"><span className="note-star">✦</span>{matchText(match, 'result', 'description') || (isLive ? `${activeInnings % 2 === 1 ? teamOne : teamTwo} batting · ${overText ? `Over ${overText}` : 'play in progress'}` : 'Follow all the action, ball by ball.')}</div>
                 <div className="live-status">{connected ? <><Wifi size={14} /><span>REAL-TIME</span></> : <><WifiOff size={14} /><span>RECONNECTING</span></>}</div>
               </div>
             </section>
@@ -577,7 +632,7 @@ export default function App() {
                   </div>
                   <div className="commentary-list" aria-live="polite" aria-relevant="additions">
                     {loadingBalls && !balls.length ? <div className="inline-state"><LoaderCircle className="spin" size={17} />Loading ball-by-ball updates…</div> :
-                      currentBalls.length ? currentBalls.slice(0, 8).map((ball, index) => (
+                      liveBalls.length ? liveBalls.slice(0, 8).map((ball, index) => (
                         <article className={`commentary-item ${index === 0 ? 'latest' : ''}`} key={ball.seq}>
                           <div className="delivery-marker"><span>{ballLabel(ball)}</span><i /></div>
                           <div className="commentary-copy"><div className="commentary-tags">{ball.wicket === true && <span className="tag tag-wicket">WICKET</span>}{Number(ball.runs ?? 0) === 4 && <span className="tag tag-four">FOUR</span>}{Number(ball.runs ?? 0) === 6 && <span className="tag tag-six">SIX</span>}{index === 0 && <span className="tag tag-latest">LATEST</span>}</div><p>{safeBallText(ball)}</p><span className="player-line">{ball.batter ? `${ball.batter} batting` : ''}{ball.batter && ball.bowler ? ' · ' : ''}{ball.bowler ? `${ball.bowler} bowling` : ''}</span></div>
@@ -590,8 +645,8 @@ export default function App() {
 
                 {tab === 'scorecard' && <section className="panel innings-panel">
                   <div className="panel-heading"><div><span className="heading-icon blue"><Activity size={16} /></span><div><h2>Match scorecard</h2><p>Innings summary</p></div></div><button className="text-link" onClick={() => setTab('live')}>View live <ArrowUpRight size={14} /></button></div>
-                  <div className="innings-select"><button className={innings === 1 ? 'selected' : ''} onClick={() => setInnings(1)}>1ST INNINGS</button><button className={innings === 2 ? 'selected' : ''} onClick={() => setInnings(2)}>2ND INNINGS</button></div>
-                  <div className="scorecard-team"><span className={`team-badge mini ${innings === 1 ? 'badge-amber' : 'badge-blue'}`}>{shortName(innings === 1 ? teamOne : teamTwo)}</span><div><strong>{innings === 1 ? teamOne : teamTwo}</strong><span>{innings === 1 ? 'Batting innings' : 'Chasing innings'}</span></div><b>{scoreText(match, balls, innings)}</b></div>
+                  <div className="innings-select"><button className={scorecardInnings === 1 ? 'selected' : ''} onClick={() => setScorecardInnings(1)}>1ST INNINGS</button><button className={scorecardInnings === 2 ? 'selected' : ''} onClick={() => setScorecardInnings(2)}>2ND INNINGS</button></div>
+                  <div className="scorecard-team"><span className={`team-badge mini ${scorecardInnings === 1 ? 'badge-amber' : 'badge-blue'}`}>{shortName(scorecardInnings === 1 ? teamOne : teamTwo)}</span><div><strong>{scorecardInnings === 1 ? teamOne : teamTwo}</strong><span>{scorecardInnings === 1 ? 'Batting innings' : 'Chasing innings'}</span></div><b>{scoreText(match, balls, scorecardInnings)}</b></div>
                   <div className="scorecard-table"><div><span>OVER</span><span>BATTER</span><span>RUNS</span></div>{currentBalls.length ? currentBalls.map(ball => <div key={ball.seq}><span>{ballLabel(ball)}</span><span>{ball.batter || '—'}</span><b>{ball.runs ?? 0}{ball.wicket === true ? ' W' : ''}</b></div>) : <p className="table-empty">Ball scorecard will appear when play begins.</p>}</div>
                 </section>}
 
